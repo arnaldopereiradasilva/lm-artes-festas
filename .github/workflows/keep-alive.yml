@@ -1,21 +1,50 @@
 name: Keep Supabase alive
 
-# Evita que o projeto FREE do Supabase pouse sozinho depois de 7 dias
+# Evita que o projeto FREE do Supabase pause sozinho depois de 7 dias
 # sem atividade. A chamada de leitura abaixo gera "atividade" na conta.
-# (A chave usada é a PÚBLICA/publishable, que já está no config.js do site.)
+# (A chave usada e a PUBLICA/publishable, que ja esta no config.js do site.)
+#
+# IMPORTANTE: o GitHub desativa workflows 'schedule' em repositorios publicos
+# depois de ~60 dias SEM atividade no repo. Por isso o job tambem faz um commit
+# de timestamp (.github/last-ping.txt) a cada execucao agendada, mantendo o
+# repositorio "ativo" e o agendamento vivo.
 
 on:
   schedule:
-    - cron: '0 12 * * 1'   # toda segunda-feira às 12:00 UTC (09:00 em Brasília)
+    - cron: '0 12 * * 1'   # toda segunda-feira as 12:00 UTC (09:00 em Brasilia)
   workflow_dispatch:       # permite rodar manualmente pela aba Actions
+  push:
+    branches: [main]       # roda tambem em cada push (ping imediato)
+
+permissions:
+  contents: write
 
 jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Ping na API do Supabase
         run: |
-          curl -sS -o /dev/null -w 'supabase HTTP:%{http_code}\n' \
-            'https://njhqturaptmjglzejbla.supabase.co/rest/v1/configuracoes?select=chave&limit=25' \
+          code=$(curl -sS -o /dev/null -w '%{http_code}' \
+            'https://njhqturaptmjglzejbla.supabase.co/rest/v1/configuracoes?select=chave&limit=1' \
             -H 'apikey: sb_publishable_SXjPJvmihqe5203gzoFsMw_BU0x9nWs' \
-            -H 'Authorization: Bearer sb_publishable_SXjPJvmihqe5203gzoFsMw_BU0x9nWs'
+            -H 'Authorization: Bearer sb_publishable_SXjPJvmihqe5203gzoFsMw_BU0x9nWs')
+          echo "Supabase HTTP: $code"
+          if [ "$code" != "200" ]; then
+            echo "::error::Supabase nao respondeu 200 (HTTP $code). Projeto pode estar pausado -> Resume project no dashboard."
+            exit 1
+          fi
+
+      - name: Marcar atividade no repo (so no agendamento)
+        if: github.event_name == 'schedule'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          mkdir -p .github
+          date -u '+%Y-%m-%dT%H:%M:%SZ' > .github/last-ping.txt
+          git add .github/last-ping.txt
+          git commit -m "chore(keep-alive): ping $(date -u +%Y-%m-%d)" || echo "sem mudancas"
+          git push
